@@ -1,272 +1,269 @@
-# Email Triage Agent
+# 📬 Email Triage Agent
 
-An agentic AI app that reads your Gmail inbox, classifies emails by category and urgency, drafts replies, and surfaces them in a dashboard for human-in-the-loop approval. The agent never sends anything without your explicit approval.
+> Your inbox, sorted by an AI, with you in charge. ✨
 
----
-
-## Context for a new chat
-
-Paste this entire README at the start of a new conversation. It contains everything a new Claude instance needs: the full architecture, every file's purpose, the data flow, build order, and what's already implemented vs. what still needs work.
+An AI agent that reads your Gmail inbox, figures out what each email is and how urgent it is, drafts replies, and lines everything up in a dashboard for you to review. **Nothing is ever sent without your explicit approval.** 🔒
 
 ---
 
-## Stack
+## ✨ Features
 
-| Layer | Tool | Cost |
-|---|---|---|
-| Email | Gmail API (OAuth 2.0) | Free |
-| LLM | Anthropic API (`claude-haiku-4-5`) | Free tier |
-| Storage | SQLite (`sql.js`) | Free — pure JS, no native build tools needed |
-| Scheduler | `node-cron` (runs locally) | Free |
-| UI | Next.js 14+ App Router + Tailwind CSS | Free |
-| Hosting | Vercel free tier | Free |
+- 🤖 **Automatic triage**: fetches unread Gmail messages and classifies them with Claude (`claude-haiku-4-5`)
+- 🏷️ **Category + urgency labels**: `action_required`, `fyi`, `newsletter`, `social`, `spam`, each rated high / medium / low
+- 📝 **One-line summaries** so you can skim your inbox in seconds
+- ✍️ **Suggested replies**: editable drafts for emails that need a response
+- ✅ **Human-in-the-loop**: approve & send, or dismiss, right from the dashboard
+- ⏰ **Scheduled runs**: a background job triages your inbox every 30 minutes
+- 🪟 **Works everywhere**: uses `sql.js` (SQLite in WebAssembly), so no native build tools on Windows, macOS, or Linux
 
 ---
 
-## Project structure
+## 🧰 Tech Stack
 
-Every file below exists and is fully implemented unless marked `[ ] TODO`.
+| Layer        | Tool                                  |
+| ------------ | ------------------------------------- |
+| 📧 Email     | Gmail API (OAuth 2.0)                 |
+| 🧠 LLM       | Anthropic API (`claude-haiku-4-5`)    |
+| 🗄️ Storage   | SQLite via `sql.js`                   |
+| ⏱️ Scheduler | `node-cron`                           |
+| 🎨 UI        | Next.js (App Router) + Tailwind CSS   |
+| ☁️ Hosting   | Local, or Vercel (see [Deployment](#-deployment)) |
+
+---
+
+## 🔄 How It Works
 
 ```
-email-triage-agent/
-│
-├── app/                              # Next.js App Router
-│   ├── layout.tsx                    # Root layout, imports globals.css
-│   ├── globals.css                   # Tailwind directives only
-│   ├── dashboard/
-│   │   └── page.tsx                  # Main triage UI — client component
-│   └── api/
-│       ├── triage/
-│       │   └── route.ts              # POST — fetches + classifies unread emails
-│       ├── emails/
-│       │   └── route.ts              # GET (with filters) + PATCH (update status)
-│       └── send/
-│           └── route.ts              # POST — sends an approved reply via Gmail
-│
-├── components/
-│   └── EmailCard.tsx                 # Single email card: summary, editable reply, approve/dismiss
-│
-├── lib/
-│   ├── gmail/
-│   │   ├── auth.ts                   # OAuth2 client — reads credentials.json + env tokens
-│   │   └── fetch.ts                  # fetchUnreadEmails(), sendReply()
-│   ├── claude/
-│   │   └── classify.ts               # classifyEmail() — sends email to Haiku, returns JSON
-│   └── db/
-│       ├── index.ts                  # sql.js singleton — loads DB from disk, exposes saveDb()
-│       └── schema.ts                 # CREATE TABLE + indexes — run once with npm run db:init
-│
-├── scheduler/
-│   └── index.ts                      # node-cron job — hits POST /api/triage every 30 min
-│
-├── scripts/
-│   └── oauth-init.ts                 # One-time OAuth flow — prints tokens to paste into .env.local
-│
-├── docs/
-│   └── gmail-setup.md                # Step-by-step: Google Cloud project → credentials.json
-│
-├── .env.local.example                # Template — copy to .env.local and fill in
-├── credentials.json.example          # Shape of the Google OAuth JSON file
-├── .gitignore                        # Excludes .env.local, credentials.json, triage.db
-├── package.json                      # All deps + scripts
-├── tailwind.config.ts
-├── tsconfig.json
-└── next.config.ts
+[Scheduler or "Run triage" button]
+              |
+              | POST /api/triage
+              v
+   fetchUnreadEmails()   <- Gmail API
+   classifyEmail()       <- Anthropic API
+   INSERT OR IGNORE      -> triage.db (SQLite)
+              |
+              v
+   GET /api/emails       -> Dashboard (one EmailCard per email)
+              |
+              | edit reply, click "Approve & send"
+              v
+   POST /api/send        -> Gmail sends the reply, status set to 'sent'
 ```
 
 ---
 
-## Data flow
+## 🚀 Getting Started
 
-```
-[node-cron scheduler]
-        |
-        | POST /api/triage
-        v
-[app/api/triage/route.ts]
-        |
-        | fetchUnreadEmails()    ← Gmail API (OAuth)
-        | classifyEmail()        ← Anthropic API (claude-haiku-4-5)
-        | INSERT OR IGNORE       ← SQLite (triage.db)
-        v
-[app/api/emails/route.ts]  ← GET /api/emails?urgency=high
-        |
-        v
-[app/dashboard/page.tsx]   ← renders EmailCard per result
-        |
-        | user edits reply, clicks "Approve & send"
-        v
-[app/api/send/route.ts]    ← sendReply() via Gmail API
-                           ← UPDATE status = 'sent' in SQLite
-```
+### 📋 Prerequisites
 
----
+- Node.js 18+
+- A Google account + a Google Cloud project with the Gmail API enabled
+- An Anthropic API key
 
-## Database schema
-
-Single table: `triage_results`
-
-| Column | Type | Notes |
-|---|---|---|
-| `id` | TEXT PK | Gmail message ID |
-| `thread_id` | TEXT | For threading replies |
-| `from_address` | TEXT | Sender |
-| `subject` | TEXT | |
-| `date` | TEXT | Original email date |
-| `body_preview` | TEXT | First 500 chars of body |
-| `category` | TEXT | See categories below |
-| `urgency` | TEXT | high / medium / low |
-| `summary` | TEXT | One-sentence LLM summary |
-| `suggested_reply` | TEXT | LLM draft, or NULL |
-| `status` | TEXT | pending / approved / dismissed / sent |
-| `created_at` | INTEGER | Unix timestamp |
-
----
-
-## Email categories
-
-| Value | Meaning |
-|---|---|
-| `action_required` | Needs a response or decision |
-| `fyi` | Informational, no reply needed |
-| `newsletter` | Bulk or marketing content |
-| `social` | Social platform notifications |
-| `spam` | Junk |
-
----
-
-## Environment variables
+### 1️⃣ Install
 
 ```bash
-# .env.local (never commit this file)
+git clone https://github.com/pranavic72/email-triage-agent.git
+cd email-triage-agent
+npm install
+```
 
+### 2️⃣ Create Google OAuth credentials
+
+Follow [`docs/gmail-setup.md`](docs/gmail-setup.md) to set up your Google Cloud project, then save the downloaded OAuth file as `credentials.json` in the project root (see `credentials.json.example` for the shape).
+
+### 3️⃣ Configure environment variables
+
+```bash
+cp .env.local.example .env.local
+```
+
+Then edit `.env.local`:
+
+```bash
 ANTHROPIC_API_KEY=sk-ant-...
 
-# Filled automatically by scripts/oauth-init.ts after first OAuth flow
+# Filled in by the OAuth script in the next step
 GMAIL_ACCESS_TOKEN=
 GMAIL_REFRESH_TOKEN=
 GMAIL_TOKEN_EXPIRY=
 
-# How many unread emails to fetch per triage run (keep low during dev)
+# Unread emails to process per run (keep low while testing)
 MAX_EMAILS_PER_RUN=20
 ```
 
----
-
-## npm scripts
-
-| Script | What it does |
-|---|---|
-| `npm run dev` | Start Next.js dev server on localhost:3000 |
-| `npm run db:init` | Create triage.db and run schema migrations |
-| `npm run scheduler` | Start node-cron scheduler locally (every 30 min) |
-| `npx tsx scripts/oauth-init.ts` | One-time OAuth flow to get Gmail tokens |
-
----
-
-## Build order — implement in this sequence
-
-This is the correct dependency order. Each step is independently testable before moving on.
-
-### Step 1 — Gmail OAuth (`scripts/oauth-init.ts`) ← START HERE
+### 4️⃣ Authorize Gmail
 
 ```bash
 npx tsx scripts/oauth-init.ts
 ```
 
-The script will:
-1. Print a Google auth URL to the terminal
-2. Wait for you to paste back the code from the browser redirect
-3. Exchange the code for tokens and print them
+1. 🔗 The script prints a Google authorization URL. Open it and approve access.
+2. 🚧 The browser redirects to a page that won't load. That's expected!
+3. 📋 Copy the `code=` value from the redirect URL and paste it into the terminal.
+4. 🔑 The script prints your tokens. Paste them into `.env.local`.
 
-The redirect URL won't load in the browser — that's expected. Copy the `code=` value from it and paste it into the terminal prompt.
+> ⚠️ The code expires after ~10 minutes. If you see an `invalid grant` error, just run the script again.
 
-> The auth code expires in ~10 minutes. Complete the flow in one go. If you get an "invalid grant" error, run the script again.
+### 5️⃣ Initialize the database
 
-Test: `.env.local` should now have all three values — `GMAIL_ACCESS_TOKEN`, `GMAIL_REFRESH_TOKEN`, `GMAIL_TOKEN_EXPIRY`.
-
-### Step 2 — Database init
 ```bash
 npm run db:init
 ```
-Test: `ls triage.db` should exist. Open with any SQLite viewer and confirm the `triage_results` table exists.
 
-### Step 3 — Fetch one email
-Add a temporary test script or just curl after starting the dev server:
+Creates `triage.db` with the `triage_results` table. Safe to re-run.
+
+### 6️⃣ Run it
+
 ```bash
 npm run dev
-# in another terminal:
-curl -X POST http://localhost:3000/api/triage
 ```
-Test: response is `{ "processed": N }`. Check `triage.db` has rows.
 
-### Step 4 — Verify classification
-Query the database directly or hit the GET endpoint:
-```bash
-curl http://localhost:3000/api/emails
-```
-Test: rows have valid `category`, `urgency`, `summary` values. Tune the prompt in `lib/claude/classify.ts` if results are wrong.
+Open [http://localhost:3000/dashboard](http://localhost:3000/dashboard) and click **Run triage** 🎉
 
-### Step 5 — Dashboard UI
-Open `http://localhost:3000/dashboard`. Email cards should render with urgency badges and suggested replies.
-Test: click "Dismiss" on a card — it should disappear. The urgency filter tiles should update counts.
+Want it to run on autopilot? Start the scheduler in a second terminal:
 
-### Step 6 — Send a reply
-Edit a suggested reply and click "Approve & send".
-Test: check the recipient's inbox. Check the email's status in `triage.db` is now `sent`.
-
-### Step 7 — Scheduler
 ```bash
 npm run scheduler
 ```
-Test: watch the terminal — triage should fire immediately on start, then every 30 minutes. New emails appear in the dashboard without manual intervention.
+
+It triages once right away, then every 30 minutes.
 
 ---
 
-## What's implemented
+## 🖱️ Usage
 
-All files are fully written:
-
-- `scripts/oauth-init.ts` — one-time CLI OAuth flow: prints auth URL, accepts code, exchanges for tokens, prints values to paste into `.env.local`
-- `lib/gmail/auth.ts` — OAuth2 client, reads credentials + env tokens
-- `lib/gmail/fetch.ts` — fetches unread emails (capped at 2000 chars/email), extracts plain text body, sends replies
-- `lib/claude/classify.ts` — system prompt, Haiku API call, JSON parsing with fallback
-- `lib/db/index.ts` — `sql.js` singleton: loads `triage.db` from disk into memory, exposes `getDb()` and `saveDb()` — call `saveDb()` after every write
-- `lib/db/schema.ts` — table + indexes, safe to re-run
-- `app/api/triage/route.ts` — full agent loop: fetch → classify → INSERT OR IGNORE
-- `app/api/emails/route.ts` — GET with urgency/category query params, sorted by urgency then date; PATCH for status updates
-- `app/api/send/route.ts` — looks up email from DB, calls sendReply(), marks as sent
-- `components/EmailCard.tsx` — editable textarea pre-filled with suggested reply, approve/dismiss buttons
-- `app/dashboard/page.tsx` — urgency summary tiles, filtered email list, manual "Run triage" button
-- `scheduler/index.ts` — fires immediately on start + every 30 min via node-cron
+1. ▶️ **Run triage** to fetch and classify unread emails. Results show up as cards.
+2. 🎚️ **Filter** by urgency with the summary tiles at the top.
+3. 👀 **Review** each card: category, urgency, summary, and suggested reply.
+4. ✏️ **Edit** the reply if you like, then hit **Approve & send**, or **Dismiss** to hide the email.
 
 ---
 
-## Windows compatibility
+## 📜 Scripts
 
-`better-sqlite3` (the original choice) requires Visual Studio C++ build tools to compile on Windows and will fail without them. This project uses `sql.js` instead — a pure JavaScript SQLite port compiled to WebAssembly. It works on Windows, macOS, and Linux with no native build tools needed.
-
-The key difference in usage: `sql.js` loads the entire database into memory on startup and requires an explicit `saveDb()` call after every write to persist changes back to disk. This is handled inside the API routes — you don't need to think about it.
+| Command                         | What it does                                     |
+| ------------------------------- | ------------------------------------------------ |
+| `npm run dev`                   | Start the Next.js dev server on `localhost:3000` |
+| `npm run db:init`               | Create `triage.db` and apply the schema          |
+| `npm run scheduler`             | Run triage on startup and every 30 minutes       |
+| `npx tsx scripts/oauth-init.ts` | One-time Gmail OAuth flow                        |
 
 ---
 
-## Deployment note
+## 🗂️ Project Structure
 
-`node-cron` requires a persistent process — it does not work on Vercel serverless. Options:
+```
+email-triage-agent/
+├── app/
+│   ├── dashboard/page.tsx      # Triage dashboard (client component)
+│   └── api/
+│       ├── triage/route.ts     # POST: fetch + classify unread emails
+│       ├── emails/route.ts     # GET (filterable) + PATCH (update status)
+│       └── send/route.ts       # POST: send an approved reply via Gmail
+├── components/
+│   └── EmailCard.tsx           # Email card with editable reply + actions
+├── lib/
+│   ├── gmail/
+│   │   ├── auth.ts             # OAuth2 client
+│   │   └── fetch.ts            # fetchUnreadEmails(), sendReply()
+│   ├── claude/
+│   │   └── classify.ts         # classifyEmail(): prompt + JSON parsing
+│   └── db/
+│       ├── index.ts            # sql.js singleton: getDb(), saveDb()
+│       └── schema.ts           # Table and index definitions
+├── scheduler/index.ts          # node-cron job that calls /api/triage
+├── scripts/oauth-init.ts       # One-time OAuth helper
+└── docs/gmail-setup.md         # Google Cloud setup guide
+```
 
-- **Portfolio/local**: run `npm run scheduler` on your machine. Fine for a demo.
-- **Vercel Cron** (free tier, up to 2 jobs): add to `vercel.json`:
+---
+
+## 🔌 API
+
+| Endpoint      | Method | Description                                                                  |
+| ------------- | ------ | ---------------------------------------------------------------------------- |
+| `/api/triage` | POST   | Fetch, classify, and store unread emails. Returns `{ "processed": N }`       |
+| `/api/emails` | GET    | List results. Optional params: `urgency`, `category`. Sorted by urgency, then date |
+| `/api/emails` | PATCH  | Update an email's status (e.g. dismiss)                                      |
+| `/api/send`   | POST   | Send the approved reply via Gmail and mark the email as `sent`               |
+
+---
+
+## 🗃️ Data Model
+
+Everything lives in one table: `triage_results`.
+
+| Column            | Type    | Notes                                      |
+| ----------------- | ------- | ------------------------------------------ |
+| `id`              | TEXT PK | Gmail message ID                           |
+| `thread_id`       | TEXT    | Used to thread replies                     |
+| `from_address`    | TEXT    | Sender                                     |
+| `subject`         | TEXT    |                                            |
+| `date`            | TEXT    | Original email date                        |
+| `body_preview`    | TEXT    | First 500 characters of the body           |
+| `category`        | TEXT    | See below                                  |
+| `urgency`         | TEXT    | `high`, `medium`, or `low`                 |
+| `summary`         | TEXT    | One-sentence summary                       |
+| `suggested_reply` | TEXT    | Drafted reply, or `NULL`                   |
+| `status`          | TEXT    | `pending`, `approved`, `dismissed`, `sent` |
+| `created_at`      | INTEGER | Unix timestamp                             |
+
+### 🏷️ Categories
+
+| Value             | Meaning                         |
+| ----------------- | ------------------------------- |
+| `action_required` | 🔥 Needs a response or decision |
+| `fyi`             | ℹ️ Informational, no reply needed |
+| `newsletter`      | 📰 Bulk or marketing content    |
+| `social`          | 💬 Social platform notifications |
+| `spam`            | 🗑️ Junk                         |
+
+---
+
+## ☁️ Deployment
+
+`node-cron` needs a long-running process, so the scheduler doesn't work on Vercel's serverless platform. Two options:
+
+- 💻 **Run locally**: keep `npm run scheduler` running on your machine. Great for personal use or a demo.
+- ▲ **Vercel Cron**: add a `vercel.json` so Vercel calls the triage endpoint on a schedule:
+
   ```json
   {
     "crons": [{ "path": "/api/triage", "schedule": "*/30 * * * *" }]
   }
   ```
-  This hits `POST /api/triage` on a schedule without needing a persistent process.
+
+  ⚠️ Vercel Cron sends `GET` requests, but `/api/triage` is a `POST` route. You'll need to accept `GET` there too (ideally with a secret check).
+
+> 🗄️ `triage.db` is a local file and won't persist on Vercel's ephemeral filesystem, so a hosted setup needs a different storage layer.
 
 ---
 
-## Suggested prompt to continue in a new chat
+## 🔐 Security
 
-> I'm building an Email Triage Agent. Here is the full README with architecture, file map, data flow, and build order: [paste this README]
->
-> All files are fully implemented. I'm ready to start the build order. Help me with Step 1 — running `scripts/oauth-init.ts` to complete the Gmail OAuth flow and get my tokens into `.env.local`.
+- 🙈 `.env.local`, `credentials.json`, and `triage.db` are git-ignored. Never commit them.
+- 🛑 The agent only sends email when you click **Approve & send**.
+- 📤 Email content is sent to the Anthropic API for classification (first 2,000 characters per email).
+
+---
+
+## 🛠️ Troubleshooting
+
+| Problem                      | Fix                                                                      |
+| ---------------------------- | ------------------------------------------------------------------------ |
+| `invalid grant` during OAuth | Code expired. Re-run `npx tsx scripts/oauth-init.ts` and finish in one go |
+| Redirect page won't load     | Expected! Copy the `code=` value from the address bar                    |
+| Empty dashboard              | Run `npm run db:init`, then click **Run triage**                         |
+| Weird classifications        | Tune the prompt in `lib/claude/classify.ts`                              |
+| Changes not saved            | `sql.js` keeps the DB in memory. Call `saveDb()` after every write       |
+
+---
+
+## 🤝 Contributing
+
+Issues and pull requests are welcome!
+
+## 📄 License
+
+No license specified yet. Add a `LICENSE` file to clarify how others can use this project.
